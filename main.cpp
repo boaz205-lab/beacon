@@ -1,0 +1,84 @@
+#include <iostream>
+#include <string>
+#include <fstream>
+#include <sstream>
+#include <thread>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+
+//POSIX Socket headers
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <unistd.h>
+
+using namespace std;
+
+atomic<int> request_count{0};//count requests across multiple threads safely
+auto start_time = std::chrono::steady_clock::now();//boot time
+
+// calculate how long server up
+long get_uptime_seconds() {
+    auto now = std::chrono::steady_clock::now();
+    return std::chrono::duration_cast<std::chrono::seconds>(now - start_time).count();
+}
+
+std::string build_http_response(const std::string& requested_path) {
+    //which file to read
+    string file_path = (requested_path == "/")
+    //try opening file
+    ifstream file(file_path);
+    if (!file.is_open()) {
+        string body = "<h1>404 - File not found</h1>";
+        return "HTTP/1.1 404 Not found\r\Content-LEngth: " + to_string(body.length()) + "\r\n\r\n" + body;
+    }
+    //read file to string
+    stringstream buffer;
+    buffer << file.rdbuf();
+    string html_content = buffer.str();
+
+    //inject pulse data
+    string uptime_str = to_string(get_uptime_seconds());
+    string count_str = to_string(request_count.load());
+
+    //string replacement for placeholders
+    size_t pos = html_content.find("{{uptime}}");
+    if (pos != std::string::npos) html_content.replace(pos, 10, uptime_str);
+
+    pos = html_content.find("{{count}}");
+    if (pos != std::string::npos) html_content.replace(pos, 9, count_str);
+
+    //final response
+    string response = "HTTP/1.1 200 OK\r\n";
+    response += "Content-Type: text/html\r\n";
+    response += "Content-Length: " + std::to_string(html_content.length()) + "\r\n";
+    response += "\r\n"; // The critical blank line
+    response += html_content;
+
+    return response;
+}
+
+//client handler
+void handle_client(int client_socket) {
+    //read incoming HTTP request int buffer
+    char buffer[30000] = {0};
+    recv(client_socket, buffer, 30000, 0);
+    string request(buffer);
+
+    //parse requested path
+    string path = "/";
+    size_t start = request.find(' ') + 1;
+    size_t end = request.find(' ', start);
+    if (start != std::string::npos && end != std::string::npos) {
+        path = request.substr(start, end - start);
+    }
+
+    cout << "[Request] " << path << "\n";
+
+    //build and send response
+    string response = build_http_response(path);
+    send(client_socket, response.c_str(), response.length(), 0);
+
+
+    close(client_socket);
+}
