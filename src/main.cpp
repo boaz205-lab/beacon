@@ -25,12 +25,12 @@ long get_uptime_seconds() {
 
 std::string build_http_response(const std::string& requested_path) {
     //which file to read
-    string file_path = (requested_path == "/")
+    string file_path = (requested_path == "/") ? "index.html" : requested_path.substr(1);
     //try opening file
-    ifstream file(file_path);
+    std::ifstream file(file_path);
     if (!file.is_open()) {
         string body = "<h1>404 - File not found</h1>";
-        return "HTTP/1.1 404 Not found\r\Content-LEngth: " + to_string(body.length()) + "\r\n\r\n" + body;
+        return "HTTP/1.1 404 Not found\r\nContent-Length: " + to_string(body.length()) + "\r\n\r\n" + body;
     }
     //read file to string
     stringstream buffer;
@@ -81,4 +81,37 @@ void handle_client(int client_socket) {
 
 
     close(client_socket);
+}
+
+
+int main() {
+    int server_fd = socket(AF_INET, SOCK_STREAM, 0);
+    int opt = 1;
+    setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    struct sockaddr_in address;
+    address.sin_family = AF_INET;//ipv4
+    address.sin_addr.s_addr = INADDR_ANY;//accept any ip connection
+    address.sin_port = htons(8080);
+
+    //bind
+    if (bind(server_fd, (struct sockaddr *)&address, sizeof(address)) < 0) {
+        cerr << "Failed to bind port 8080. Check if another server is running \n";
+        return 1;
+    }
+    listen(server_fd, 10); //waiting queue
+    cout << "Server live at http://localhost:8080\n";
+    cout << "Ctrl_C to stop\n";
+
+    while (true) {
+        int client_socket = accept(server_fd, nullptr, nullptr);
+        if (client_socket < 0) continue;
+
+        //incriment global atomic counter
+        request_count++;
+
+        //spawn thread to handle client and cleanup
+        thread(handle_client, client_socket).detach();
+    }
+    close(server_fd);
+    return 0;
 }
