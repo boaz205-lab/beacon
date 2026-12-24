@@ -1,117 +1,239 @@
-#include <iostream>
-#include <string>
-#include <fstream>
-#include <sstream>
-#include <thread>
+#include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
-#include <cstring>
-
-//POSIX Socket headers
-#include <sys/socket.h>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <system_error>
+#include <thread>
 #include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 using namespace std;
 
-atomic<int> request_count{0};//count requests across multiple threads safely
-auto start_time = std::chrono::steady_clock::now();//boot time
+constexpr size_t MAX_HEADER = 8192;   // bytes
+constexpr size_t MAX_MESSAGE = 2000;  // bytes
+constexpr int MAX_CLIENTS = 64;
 
-// calculate how long server up
+atomic<int> request_count{0};
+atomic<int> active_clients{0};
+const auto start_time = chrono::steady_clock::now();
+mutex chat_mutex;
+
+struct Route { const char* file; const char* type; };
+
+// Only these files can ever be served.
+const map<string, Route> ROUTES = {
+    {"/",                     {"index.html",                "text/html; charset=utf-8"}},
+    {"/chat",                 {"chat/chat.html",            "text/html; charset=utf-8"}},
+    {"/static/css/style.css", {"chat/static/css/style.css", "text/css; charset=utf-8"}},
+    {"/static/js/script.js",  {"chat/static/js/script.js",  "application/javascript; charset=utf-8"}},
+    {"/logo.svg",             {"chat/logo.svg",             "image/svg+xml"}},
+    {"/chat.txt",             {"chat.txt",                  "text/plain; charset=utf-8"}},
+};
+
 long get_uptime_seconds() {
-    auto now = std::chrono::steady_clock::now();
-    return std::chrono::duration_cast<std::chrono::seconds>(now - start_time).count();
+    return chrono::duration_cast<chrono::seconds>(chrono::steady_clock::now() - start_time).count();
 }
 
-std::string build_http_response(const std::string& requested_path) {
-    //which file to read
-    string file_path = (requested_path == "/") ? "index.html" : requested_path.substr(1);
-    //try opening file
-    std::ifstream file(file_path);
+string make_response(const string& status, const string& type, const string& body) {
+    return "HTTP/1.1 " + status +
+           "\r\nContent-Type: " + type +
+           "\r\nContent-Length: " + to_string(body.size()) +
+           "\r\nCache-Control: no-store"
+           "\r\nX-Content-Type-Options: nosniff"
+           "\r\nConnection: close\r\n\r\n" + body;
+}
+
+string error_response(const string& status) {
+    return make_response(status, "text/plain", status);
+}
+
+void send_all(int fd, const string& data) {
+    size_t sent = 0;
+    while (sent < data.size()) {
+        // MSG_NOSIGNAL: a client that disconnects must not kill the server
+        ssize_t n = send(fd, data.data() + sent, data.size() - sent, MSG_NOSIGNAL);
+        if (n <= 0) return;
+        sent += static_cast<size_t>(n);
+    }
+}
+
+// Appends the next chunk. Fails on disconnect, timeout or a too-slow client.
+bool read_more(int fd, string& data, chrono::steady_clock::time_point deadline) {
+    if (chrono::steady_clock::now() > deadline) return false;
+    char chunk[4096];
+    ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
+    if (n <= 0) return false;
+    data.append(chunk, static_cast<size_t>(n));
+    return true;
+}
+
+// Looks up a header in a lower-cased header block
+string header_value(const string& headers, const string& name) {
+    size_t pos = headers.find("\r\n" + name + ":");
+    if (pos == string::npos) return "";
+    pos += name.size() + 3;
+    size_t end = headers.find("\r\n", pos);
+    string value = headers.substr(pos, end - pos);
+    size_t first = value.find_first_not_of(" \t");
+    if (first == string::npos) return "";
+    return value.substr(first, value.find_last_not_of(" \t") - first + 1);
+}
+
+string handle_get(string path) {
+    path = path.substr(0, path.find('?'));  // drop the query string
+
+    auto it = ROUTES.find(path);
+    if (it == ROUTES.end()) return error_response("404 Not Found");
+
+    const bool is_chat = path == "/chat.txt";
+    unique_lock<mutex> lock(chat_mutex, defer_lock);
+    if (is_chat) lock.lock();
+
+    ifstream file(it->second.file, ios::binary);
     if (!file.is_open()) {
-        string body = "<h1>404 - File not found</h1>";
-        return "HTTP/1.1 404 Not found\r\nContent-Length: " + to_string(body.length()) + "\r\n\r\n" + body;
+        // No messages yet is not an error
+        if (is_chat) return make_response("200 OK", it->second.type, "");
+        return error_response("404 Not Found");
     }
-    //read file to string
-    stringstream buffer;
+    ostringstream buffer;
     buffer << file.rdbuf();
-    string html_content = buffer.str();
+    string body = buffer.str();
 
-    //inject pulse data
-    string uptime_str = to_string(get_uptime_seconds());
-    string count_str = to_string(request_count.load());
-
-    //string replacement for placeholders
-    size_t pos = html_content.find("{{uptime}}");
-    if (pos != std::string::npos) html_content.replace(pos, 10, uptime_str);
-
-    pos = html_content.find("{{count}}");
-    if (pos != std::string::npos) html_content.replace(pos, 9, count_str);
-
-    //final response
-    string response = "HTTP/1.1 200 OK\r\n";
-    response += "Content-Type: text/html\r\n";
-    response += "Content-Length: " + std::to_string(html_content.length()) + "\r\n";
-    response += "\r\n"; // The critical blank line
-    response += html_content;
-
-    return response;
+    if (path == "/") {
+        const pair<string, string> stats[] = {
+            {"{{uptime}}", to_string(get_uptime_seconds())},
+            {"{{count}}", to_string(request_count.load())},
+        };
+        for (const auto& s : stats) {
+            size_t pos = body.find(s.first);
+            if (pos != string::npos) body.replace(pos, s.first.size(), s.second);
+        }
+    }
+    return make_response("200 OK", it->second.type, body);
 }
 
-//client handler
-void handle_client(int client_socket) {
-    //read incoming HTTP request int buffer
-    char buffer[30000] = {0};
-    recv(client_socket, buffer, 30000, 0);
-    string request(buffer);
+string handle_post(int fd, const string& path, const string& headers, string body,
+                   chrono::steady_clock::time_point deadline) {
+    if (path != "/send_msg") return error_response("404 Not Found");
 
-    //parse requested path
-    string path = "/";
-    size_t start = request.find(' ') + 1;
-    size_t end = request.find(' ', start);
-    if (start != std::string::npos && end != std::string::npos) {
-        path = request.substr(start, end - start);
+    // Other websites cannot set a custom header without CORS approval, which we never give
+    if (header_value(headers, "x-beacon") != "1") return error_response("403 Forbidden");
+
+    const string length_text = header_value(headers, "content-length");
+    if (length_text.empty() || length_text.size() > 9 ||
+        !all_of(length_text.begin(), length_text.end(), [](unsigned char c) { return isdigit(c); }))
+        return error_response("400 Bad Request");
+
+    const size_t length = stoul(length_text);
+    if (length == 0) return error_response("400 Bad Request");
+    if (length > MAX_MESSAGE) return error_response("413 Payload Too Large");
+
+    // The body may arrive in several packets
+    while (body.size() < length)
+        if (!read_more(fd, body, deadline)) return error_response("400 Bad Request");
+    body.resize(length);
+
+    // One message per line
+    replace_if(body.begin(), body.end(), [](char c) { return c == '\r' || c == '\n' || c == '\0'; }, ' ');
+
+    lock_guard<mutex> lock(chat_mutex);
+    ofstream out("chat.txt", ios::app | ios::binary);
+    if (!(out << body << '\n' << flush)) return error_response("500 Internal Server Error");
+    return make_response("200 OK", "text/plain", "");
+}
+
+void serve(int fd) {
+    const auto deadline = chrono::steady_clock::now() + chrono::seconds(10);
+    string data;
+    size_t header_end;
+    while ((header_end = data.find("\r\n\r\n")) == string::npos) {
+        if (data.size() > MAX_HEADER) {
+            send_all(fd, error_response("431 Request Header Fields Too Large"));
+            return;
+        }
+        if (!read_more(fd, data, deadline)) return;
     }
 
-    cout << "[Request] " << path << "\n";
+    string headers = data.substr(0, header_end + 2);
+    istringstream request_line(headers);
+    string method, path;
+    if (!(request_line >> method >> path)) {
+        send_all(fd, error_response("400 Bad Request"));
+        return;
+    }
+    transform(headers.begin(), headers.end(), headers.begin(),
+              [](unsigned char c) { return static_cast<char>(tolower(c)); });
 
-    //build and send response
-    string response = build_http_response(path);
-    send(client_socket, response.c_str(), response.length(), 0);
-
-
-    close(client_socket);
+    if (method == "GET")
+        send_all(fd, handle_get(path));
+    else if (method == "POST")
+        send_all(fd, handle_post(fd, path, headers, data.substr(header_end + 4), deadline));
+    else
+        send_all(fd, error_response("405 Method Not Allowed"));
 }
 
+void handle_client(int fd) {
+    try {
+        serve(fd);
+    } catch (const exception& e) {
+        cerr << "Request failed: " << e.what() << "\n";
+    }
+    close(fd);
+    --active_clients;
+}
 
 int main() {
-    int server_fd = socket(AF_INET, SOCK_STREAM, 0);
-    int opt = 1;
-    setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-    struct sockaddr_in address;
-    address.sin_family = AF_INET;//ipv4
-    address.sin_addr.s_addr = INADDR_ANY;//accept any ip connection
-    address.sin_port = htons(8080);
-
-    //bind
-    if (bind(server_fd, (struct sockaddr *)&address, sizeof(address)) < 0) {
-        cerr << "Failed to bind port 8080. Check if another server is running \n";
+    if (!ifstream("index.html") || !ifstream("chat/chat.html")) {
+        cerr << "Page files not found. Run the server from the project root.\n";
         return 1;
     }
-    listen(server_fd, 10); //waiting queue
-    cout << "Server live at http://localhost:8080\n";
-    cout << "Ctrl_C to stop\n";
+
+    int server_fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (server_fd < 0) { perror("socket"); return 1; }
+
+    int opt = 1;
+    setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_ANY);  // reachable from your network
+    address.sin_port = htons(8080);
+
+    if (bind(server_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) < 0) {
+        perror("bind port 8080");
+        return 1;
+    }
+    if (listen(server_fd, SOMAXCONN) < 0) { perror("listen"); return 1; }
+    cout << "Server live at http://localhost:8080" << endl;
 
     while (true) {
-        int client_socket = accept(server_fd, nullptr, nullptr);
-        if (client_socket < 0) continue;
+        int fd = accept(server_fd, nullptr, nullptr);
+        if (fd < 0) {
+            this_thread::sleep_for(chrono::milliseconds(50));  // avoid a busy loop
+            continue;
+        }
+        if (active_clients >= MAX_CLIENTS) { close(fd); continue; }
 
-        //incriment global atomic counter
-        request_count++;
+        timeval timeout{5, 0};
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
 
-        //spawn thread to handle client and cleanup
-        thread(handle_client, client_socket).detach();
+        ++request_count;
+        ++active_clients;
+        try {
+            thread(handle_client, fd).detach();
+        } catch (const system_error& e) {
+            cerr << "Could not start thread: " << e.what() << "\n";
+            close(fd);
+            --active_clients;
+        }
     }
-    close(server_fd);
-    return 0;
 }
