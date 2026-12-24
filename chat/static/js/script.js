@@ -4,7 +4,7 @@ const userName = urlParams.get('name') || 'Anonymous';
 const roomCode = urlParams.get('room') || 'LOBBY';
 
 // Optional: Update the browser tab title to show the room
-document.title = `ROQM Chat - Room ${roomCode}`;
+document.title = `ROOM Chat - Room ${roomCode}`;
 
 const messagesDiv = document.getElementById('messages');
 let lastText = '';
