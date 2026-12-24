@@ -38,6 +38,16 @@ const map<string, Route> ROUTES = {
     {"/chat.txt",             {"chat.txt",                  "text/plain; charset=utf-8"}},
 };
 
+// Security: Prevent directory traversal and injection via room codes
+bool is_safe_room_code(const string& code) {
+    if (code.empty() || code.length() > 20) return false;
+    for (char c : code) {
+        // Cast to unsigned char to avoid undefined behavior with negative values
+        if (!isalnum(static_cast<unsigned char>(c))) return false; 
+    }
+    return true;
+}
+
 long get_uptime_seconds() {
     return chrono::duration_cast<chrono::seconds>(chrono::steady_clock::now() - start_time).count();
 }
@@ -65,7 +75,6 @@ void send_all(int fd, const string& data) {
     }
 }
 
-// Appends the next chunk. Fails on disconnect, timeout or a too-slow client.
 bool read_more(int fd, string& data, chrono::steady_clock::time_point deadline) {
     if (chrono::steady_clock::now() > deadline) return false;
     char chunk[4096];
@@ -75,7 +84,6 @@ bool read_more(int fd, string& data, chrono::steady_clock::time_point deadline) 
     return true;
 }
 
-// Looks up a header in a lower-cased header block
 string header_value(const string& headers, const string& name) {
     size_t pos = headers.find("\r\n" + name + ":");
     if (pos == string::npos) return "";
@@ -90,16 +98,34 @@ string header_value(const string& headers, const string& name) {
 string handle_get(string path) {
     path = path.substr(0, path.find('?'));  // drop the query string
 
+    // --- NEW: Dynamic Room Files ---
+    // Intercepts requests like /chat_LOBBY1.txt
+    if (path.find("/chat_") == 0 && path.length() > 10 && path.substr(path.length() - 4) == ".txt") {
+        string room_code = path.substr(6, path.length() - 10);
+        if (!is_safe_room_code(room_code)) return error_response("400 Bad Request");
+        
+        string filename = "chat_" + room_code + ".txt";
+        unique_lock<mutex> lock(chat_mutex);
+        ifstream file(filename, ios::binary);
+        if (!file.is_open()) {
+            // Room doesn't exist yet, return empty 200 OK so the frontend doesn't crash
+            return make_response("200 OK", "text/plain; charset=utf-8", "");
+        }
+        ostringstream buffer;
+        buffer << file.rdbuf();
+        return make_response("200 OK", "text/plain; charset=utf-8", buffer.str());
+    }
+    // ---------------------------------
+
     auto it = ROUTES.find(path);
     if (it == ROUTES.end()) return error_response("404 Not Found");
 
-    const bool is_chat = path == "/chat.txt";
+    const bool is_chat = (path == "/chat.txt"); // Legacy fallback
     unique_lock<mutex> lock(chat_mutex, defer_lock);
     if (is_chat) lock.lock();
 
     ifstream file(it->second.file, ios::binary);
     if (!file.is_open()) {
-        // No messages yet is not an error
         if (is_chat) return make_response("200 OK", it->second.type, "");
         return error_response("404 Not Found");
     }
@@ -122,7 +148,19 @@ string handle_get(string path) {
 
 string handle_post(int fd, const string& path, const string& headers, string body,
                    chrono::steady_clock::time_point deadline) {
-    if (path != "/send_msg") return error_response("404 Not Found");
+    
+    string room_code = "";
+    bool is_dynamic_chat = false;
+
+    // --- NEW: Dynamic Room POSTs ---
+    if (path.find("/chat_") == 0 && path.length() > 10 && path.substr(path.length() - 4) == ".txt") {
+        room_code = path.substr(6, path.length() - 10);
+        if (!is_safe_room_code(room_code)) return error_response("400 Bad Request");
+        is_dynamic_chat = true;
+    } else if (path != "/send_msg") {
+        return error_response("404 Not Found");
+    }
+    // -------------------------------
 
     // Other websites cannot set a custom header without CORS approval, which we never give
     if (header_value(headers, "x-beacon") != "1") return error_response("403 Forbidden");
@@ -145,8 +183,11 @@ string handle_post(int fd, const string& path, const string& headers, string bod
     replace_if(body.begin(), body.end(), [](char c) { return c == '\r' || c == '\n' || c == '\0'; }, ' ');
 
     lock_guard<mutex> lock(chat_mutex);
-    ofstream out("chat.txt", ios::app | ios::binary);
+    string target_file = is_dynamic_chat ? "chat_" + room_code + ".txt" : "chat.txt";
+    
+    ofstream out(target_file, ios::app | ios::binary);
     if (!(out << body << '\n' << flush)) return error_response("500 Internal Server Error");
+    
     return make_response("200 OK", "text/plain", "");
 }
 
