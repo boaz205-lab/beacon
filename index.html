@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ROOM</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { background: #0f1c30; color: #fff; font-family: "Segoe UI", sans-serif; min-height: 100vh; }
+        header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+                 gap: 16px; padding: 18px 6vw; border-bottom: 2px solid #0d9488; }
+        header img { height: 36px; display: block; background: #fff; padding: 6px 10px; border-radius: 8px; }
+        nav a { color: #fff; text-decoration: none; margin-left: 24px; padding: 6px 0; }
+        nav a:hover { text-decoration: underline; text-underline-offset: 6px; }
+        a:focus-visible { outline: 2px solid #5eead4; outline-offset: 4px; }
+        main { padding: 14vh 6vw; max-width: 46rem; }
+        h1 { font-size: clamp(2.2rem, 7vw, 4rem); line-height: 1.1; margin-bottom: 20px; }
+        p { color: #c5d3e6; font-size: 1.15rem; line-height: 1.6; margin-bottom: 32px; }
+        .open { display: inline-block; background: #0f766e; color: #fff; text-decoration: none;
+                font-weight: bold; padding: 14px 30px; border-radius: 25px; }
+    </style>
+</head>
+<body>
+    <header>
+        <img src="logo.svg" alt="ROOM">
+        <nav aria-label="Main menu">
+            <a href="/" aria-current="page">Home</a>
+            <a href="/chat" target="roomChat" data-chat>Chat</a>
+        </nav>
+    </header>
+    <main>
+        <h1>Talk with everyone in the room</h1>
+        <p>A shared chat for people on the same network. No account needed.</p>
+        <a class="open" href="/chat" target="roomChat" data-chat>Open chat</a>
+    </main>
+    <script>
+        document.querySelectorAll('[data-chat]').forEach(link => {
+            link.addEventListener('click', event => {
+                const win = window.open('/chat', 'roomChat', 'popup,width=420,height=640');
+                if (win) { // if blocked, the normal link still opens the chat
+                    event.preventDefault();
+                    win.focus();
+                }
+            });
+        });
+    </script>
+</body>
+</html>
