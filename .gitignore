@@ -34,4 +34,5 @@
 # Project build output and runtime data
 /beacon
 chat.txt
+chat_*.txt
 .vscode/
