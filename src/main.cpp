@@ -4,6 +4,8 @@
 #include <chrono>
 #include <fstream>
 #include <iostream>
+#include <deque>
+#include <arpa/inet.h>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -20,6 +22,9 @@ using namespace std;
 constexpr size_t MAX_HEADER = 8192;   // bytes
 constexpr size_t MAX_MESSAGE = 2000;  // bytes
 constexpr int MAX_CLIENTS = 64;
+
+constexpr size_t MAX_POSTS = 5;        // posts per IP...
+constexpr chrono::seconds WINDOW{10};  // ...per 10 seconds
 
 atomic<int> request_count{0};
 atomic<int> active_clients{0};
@@ -95,6 +100,50 @@ string header_value(const string& headers, const string& name) {
     return value.substr(first, value.find_last_not_of(" \t") - first + 1);
 }
 
+// X-Forwarded-For is trusted only from a local proxy (Caddy)
+string client_ip(int fd, const string& headers) {
+    sockaddr_in peer{};
+    socklen_t len = sizeof(peer);
+    if (getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &len) != 0) return "unknown";
+
+    char buf[INET_ADDRSTRLEN] = "";
+    inet_ntop(AF_INET, &peer.sin_addr, buf, sizeof(buf));
+    string ip = buf;
+
+    if (ip == "127.0.0.1") {
+        const string forwarded = header_value(headers, "x-forwarded-for");
+        if (!forwarded.empty()) {
+            const string last = forwarded.substr(forwarded.find_last_of(',') + 1);
+            const size_t first = last.find_first_not_of(' ');
+            if (first != string::npos) return last.substr(first);
+        }
+    }
+    return ip;
+}
+
+// Sliding window log
+bool is_rate_limited(const string& ip) {
+    static mutex rate_mutex;
+    static map<string, deque<chrono::steady_clock::time_point>> history;
+
+    lock_guard<mutex> lock(rate_mutex);
+    const auto now = chrono::steady_clock::now();
+
+    // Drop idle IPs so the map doesn't keep growing
+    if (history.size() > 1000) {
+        for (auto it = history.begin(); it != history.end();) {
+            if (it->second.empty() || now - it->second.back() >= WINDOW) it = history.erase(it);
+            else ++it;
+        }
+    }
+
+    auto& times = history[ip];
+    while (!times.empty() && now - times.front() >= WINDOW) times.pop_front();
+    if (times.size() >= MAX_POSTS) return true;
+    times.push_back(now);
+    return false;
+}
+
 string handle_get(string path) {
     path = path.substr(0, path.find('?'));  // drop the query string
 
@@ -164,6 +213,8 @@ string handle_post(int fd, const string& path, const string& headers, string bod
 
     // Other websites cannot set a custom header without CORS approval, which we never give
     if (header_value(headers, "x-beacon") != "1") return error_response("403 Forbidden");
+
+if (is_rate_limited(client_ip(fd, headers))) return error_response("429 Too Many Requests");
 
     const string length_text = header_value(headers, "content-length");
     if (length_text.empty() || length_text.size() > 9 ||
