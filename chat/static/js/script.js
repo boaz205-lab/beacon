@@ -62,6 +62,7 @@ async function sendMessage() {
             body: formattedMessage
         });
         if (res.status === 413) return alert('Message is too long.');
+        if (res.status === 429) return alert('Slow down. Try again in a few seconds.');
         if (!res.ok) throw new Error('HTTP ' + res.status);
         
         input.value = '';
