@@ -41,6 +41,8 @@ const map<string, Route> ROUTES = {
     {"/static/js/script.js",  {"chat/static/js/script.js",  "application/javascript; charset=utf-8"}},
     {"/logo.svg",             {"chat/logo.svg",             "image/svg+xml"}},
     {"/chat.txt",             {"chat.txt",                  "text/plain; charset=utf-8"}},
+    {"/static/css/landing.css", {"chat/static/css/landing.css", "text/css; charset=utf-8"}},
+    {"/static/js/landing.js",   {"chat/static/js/landing.js",   "application/javascript; charset=utf-8"}},
 };
 
 // Security: Prevent directory traversal and injection via room codes
@@ -63,6 +65,10 @@ string make_response(const string& status, const string& type, const string& bod
            "\r\nContent-Length: " + to_string(body.size()) +
            "\r\nCache-Control: no-store"
            "\r\nX-Content-Type-Options: nosniff"
+           "\r\nContent-Security-Policy: default-src 'self'; object-src 'none'; "
+           "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+           "\r\nX-Frame-Options: DENY"
+           "\r\nReferrer-Policy: no-referrer"
            "\r\nConnection: close\r\n\r\n" + body;
 }
 
