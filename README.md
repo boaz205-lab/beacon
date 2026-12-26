@@ -1,6 +1,10 @@
 # Beacon
 
----
+![C++17](https://img.shields.io/badge/C%2B%2B-17-blue?logo=c%2B%2B)
+![POSIX](https://img.shields.io/badge/POSIX-Sockets-orange)
+![Zero Dependencies](https://img.shields.io/badge/Dependencies-None-green)
+![Security](https://img.shields.io/badge/Security-AES--256--GCM-red)
+![License](https://img.shields.io/badge/License-MIT-yellow)
 
 A zero-dependency, multi-threaded LAN chat server built from scratch in C++17 using raw POSIX sockets. Beacon features dynamic room isolation, strict HTTP security policies, and client-side End-to-End Encryption (E2EE), ensuring the backend operates on a Zero-Knowledge basis.
 
