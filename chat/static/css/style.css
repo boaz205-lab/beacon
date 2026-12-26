@@ -81,6 +81,12 @@ body {
   border-right: 3px solid #ffffff;
 }
 
+.msg.name {
+  color: #0d9488; /* Teal accent */
+  font-weight: bold;
+  margin-right: 5px;
+}
+
 #input-area {
   display: flex;
   padding: 20px;
