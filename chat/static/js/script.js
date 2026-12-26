@@ -74,7 +74,11 @@ async function sendMessage() {
 }
 
 // Expose to global scope if your HTML uses inline onclick="sendMessage()"
-window.sendMessage = sendMessage;
+
+document.getElementById('sendBtn').addEventListener('click', sendMessage);
+document.getElementById('msgInput').addEventListener('keydown', e => {
+    if (e.key === 'Enter') sendMessage();
+});
 
 setInterval(refreshChat, 1500);
 refreshChat();
